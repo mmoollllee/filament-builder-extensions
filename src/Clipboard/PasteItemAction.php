@@ -5,11 +5,15 @@ namespace Mmoollllee\FilamentBuilderExtensions\Clipboard;
 use Closure;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Builder;
+use Filament\Forms\Components\Builder\Block;
 use Filament\Forms\Components\Repeater;
 use Filament\Notifications\Notification;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
+use Illuminate\Contracts\Support\Htmlable;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Js;
+use Illuminate\Support\Str;
 use LogicException;
 use Mmoollllee\FilamentBuilderExtensions\Clipboard\Concerns\HasKind;
 use Mmoollllee\FilamentBuilderExtensions\Items;
@@ -26,10 +30,11 @@ use Mmoollllee\FilamentBuilderExtensions\Items;
  *  - anywhere else, say in a row of actions beside the list: last in the list `into()` names.
  *
  * What was pasted comes from the browser and is taken on no trust: a Builder item has to be
- * of a block the builder offers, and only what fits the item's fields is kept — or, with
- * `sanitizeUsing()`, only what the closure returns. Either way the item is added as the
- * list's own button adds it, its other fields at their defaults ({@see Items::add()}), and
- * the lists inside it are made a copy's ({@see settle()}).
+ * of a block the builder offers — a block it does not is refused with a notice that names
+ * it and says where it goes ({@see refuse()}) —, and only what fits the item's fields is
+ * kept — or, with `sanitizeUsing()`, only what the closure returns. Either way the item is
+ * added as the list's own button adds it, its other fields at their defaults
+ * ({@see Items::add()}), and the lists inside it are made a copy's ({@see settle()}).
  */
 class PasteItemAction extends Action
 {
@@ -74,12 +79,19 @@ class PasteItemAction extends Action
                 $action->cancel();
             }
 
-            $item = $action->sanitize($arguments['pasted'] ?? null, $list);
+            $item = $action->take($arguments['pasted'] ?? null, $list);
 
             if ($item === null) {
                 $action->failure();
 
                 return null;
+            }
+
+            // A block, but none the builder offers: a notice of its own, not "nothing to paste".
+            if (($list instanceof Builder) && (! Items::offers($list, $item['type']))) {
+                self::refuse($list, $item['type']);
+
+                $action->cancel();
             }
 
             $state = ($list instanceof Builder) ? $item['data'] : $item;
@@ -176,12 +188,29 @@ class PasteItemAction extends Action
 
     /**
      * A pasted item in the shape the list holds — through the closure of sanitizeUsing() when
-     * there is one —, null for nothing to add. Without a closure, the action keeps no more of
-     * it than the keys the item's fields have.
+     * there is one —, null for nothing to add, a block the builder does not offer included.
+     * Without a closure, the action keeps no more of it than the keys the item's fields have.
      *
      * @return ?array<string, mixed>
      */
     public function sanitize(mixed $pasted, Builder|Repeater $list): ?array
+    {
+        $item = $this->take($pasted, $list);
+
+        if (($item === null) || (! $list instanceof Builder)) {
+            return $item;
+        }
+
+        return Items::offers($list, $item['type']) ? $item : null;
+    }
+
+    /**
+     * What {@see sanitize()} takes of a pasted item before it asks whether the builder offers
+     * the block: an item in the shape the list holds, null for none.
+     *
+     * @return ?array<string, mixed>
+     */
+    protected function take(mixed $pasted, Builder|Repeater $list): ?array
     {
         if (! is_array($pasted)) {
             return null;
@@ -202,11 +231,129 @@ class PasteItemAction extends Action
         $type = $item['type'] ?? null;
         $data = $item['data'] ?? [];
 
-        if ((! is_string($type)) || (! Items::offers($list, $type)) || (! is_array($data))) {
+        if ((! is_string($type)) || (! is_array($data))) {
             return null;
         }
 
         return ['type' => $type, 'data' => $data];
+    }
+
+    /**
+     * Says that the builder does not take a block of the type `$block`: by its label, and
+     * where it goes, as far as the form shows builders that have it —
+     *  - the builder itself, holding as many as the block allows: no more of them here;
+     *  - builders in the items of this one or of a builder around it — a section's blocks,
+     *    for a text pasted among the sections: inside the blocks of those items;
+     *  - else the nearest builder around this one — the page's, for a section pasted among a
+     *    section's blocks: outside the block of the item this one sits in.
+     * Only a builder that would take the block now is named as the place to paste it, never
+     * a hidden one or one that holds as many as it allows; such a builder still names the
+     * block. A builder that shares no builder with this one, another field of the form, may
+     * hold another kind of copy; it is not asked. Without any, the notice says no more than
+     * that this builder does not take the block.
+     */
+    protected static function refuse(Builder $list, string $block): void
+    {
+        $label = null;
+        $hint = null;
+
+        if ($list->hasBlock($block)) {
+            $label = self::labelOf($list->getBlock($block));
+            $hint = __('filament-builder-extensions::builder-extensions.paste.no_more');
+        } else {
+            $path = $list->getStatePath();
+            // The builders the form shows: a hidden one is no place to send the block.
+            $builders = array_filter(
+                $list->getRootContainer()->getFlatComponents(withActions: false, withHidden: false, withAbsoluteKeys: true),
+                fn (mixed $component): bool => $component instanceof Builder,
+            );
+
+            // This builder and those around it, the nearest first.
+            $lineage = array_filter($builders, fn (Builder $builder): bool => str_starts_with("{$path}.", "{$builder->getStatePath()}."));
+            usort($lineage, fn (Builder $a, Builder $b): int => strlen($b->getStatePath()) <=> strlen($a->getStatePath()));
+
+            $inside = [];
+
+            foreach ($builders as $builder) {
+                $other = $builder->getStatePath();
+
+                // This builder and those around it are the lineage's; one without the block says nothing.
+                if (str_starts_with("{$path}.", "{$other}.") || (! $builder->hasBlock($block))) {
+                    continue;
+                }
+
+                // The item it lies in, of the nearest builder it shares with this one.
+                foreach ($lineage as $ancestor) {
+                    if (str_starts_with($other, "{$ancestor->getStatePath()}.")) {
+                        $label ??= self::labelOf($builder->getBlock($block));
+
+                        if (self::takes($builder, $block)) {
+                            $inside[] = self::itemLabel($ancestor, Str::after($other, "{$ancestor->getStatePath()}."));
+                        }
+
+                        break;
+                    }
+                }
+            }
+
+            $around = Arr::first($lineage, fn (Builder $ancestor): bool => ($ancestor->getStatePath() !== $path) && $ancestor->hasBlock($block));
+            $inside = array_values(array_unique(array_filter($inside)));
+
+            if ($inside !== []) {
+                $hint = __('filament-builder-extensions::builder-extensions.paste.inside', ['blocks' => self::quoted($inside)]);
+            } elseif ($around) {
+                $label = self::labelOf($around->getBlock($block));
+                $outside = self::takes($around, $block) ? self::itemLabel($around, Str::after($path, "{$around->getStatePath()}.")) : null;
+                $hint = filled($outside) ? __('filament-builder-extensions::builder-extensions.paste.outside', ['blocks' => self::quoted([$outside])]) : null;
+            }
+        }
+
+        Notification::make()
+            ->warning()
+            ->title(filled($label)
+                ? __('filament-builder-extensions::builder-extensions.paste.refused', ['block' => self::quoted([$label])])
+                : __('filament-builder-extensions::builder-extensions.paste.refused_unnamed'))
+            ->body($hint)
+            ->send();
+    }
+
+    /** The label of the block of the builder's item that `$path` (the item's key, then a path inside it) leads into. */
+    protected static function itemLabel(Builder $builder, string $path): ?string
+    {
+        $items = $builder->getRawState();
+        $type = is_array($items) ? ($items[Str::before($path, '.')]['type'] ?? null) : null;
+        $block = is_string($type) ? $builder->getBlock($type) : null;
+
+        return $block ? self::labelOf($block) : null;
+    }
+
+    /** Whether the builder would take one more item of the block `$block` now, as a paste into it asks. */
+    protected static function takes(Builder $builder, string $block): bool
+    {
+        return (! Items::isFull($builder)) && Items::offers($builder, $block);
+    }
+
+    /** A block's label as its picker shows it, as plain text. */
+    protected static function labelOf(Block $block): string
+    {
+        $label = $block->getLabel();
+
+        return trim(($label instanceof Htmlable) ? html_entity_decode(strip_tags($label->toHtml()), ENT_QUOTES | ENT_HTML5, 'UTF-8') : $label);
+    }
+
+    /**
+     * Labels in quotes, the last joined with "or": “Section” or “Aside”. Escaped, since a
+     * notification renders its title and body as HTML and a label is text.
+     *
+     * @param  array<string>  $labels
+     */
+    protected static function quoted(array $labels): string
+    {
+        return Arr::join(
+            array_map(fn (string $label): string => __('filament-builder-extensions::builder-extensions.paste.quoted', ['label' => e($label)]), $labels),
+            ', ',
+            ' '.__('filament-builder-extensions::builder-extensions.paste.or').' ',
+        );
     }
 
     /**

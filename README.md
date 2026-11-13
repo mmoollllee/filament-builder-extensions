@@ -158,7 +158,7 @@ A paste only takes a copy of its own **kind** (`->kind()`, default: the list's n
 
 What arrives was sent by the browser and is taken on no trust:
 
-- a Builder item has to be of a block the builder offers, as its block picker would;
+- a Builder item has to be of a block the builder offers, as its block picker would. Another block is refused with a notice that names it and says where it goes, as far as the form shows a builder that would take it now (not a hidden one, nor one that is full): inside the items holding one (a page's text pasted beside its sections: *Paste it inside “Section”.*), outside the item around the builder (a section pasted among a section's blocks: *Paste it outside “Section”.*), or nowhere more here, the builder holding as many as the block allows (`->maxItems()`);
 - by default only the keys the item's fields have are kept, the other fields get their defaults;
 - `->sanitizeUsing()` decides instead: the closure gets the copied item (`$item`: a Repeater row's state, a Builder's `['type' => …, 'data' => […]]`) and the target (`$list`), and returns what to add in the same shape, or `null` to refuse;
 - either way the lists inside the item are a copy's: their items get keys of their own, and a Builder among them keeps only items of a block it has — Filament would not show the others, but save them.
@@ -173,7 +173,7 @@ PasteItemAction::make('pastePosition')
     ]);
 ```
 
-Labels and messages are translated (en, de) and can be changed as on any action: `->label()`, `->successNotificationTitle()` (shown after copying; after pasting, when set), `->failureNotificationTitle()` (nothing suitable found, or refused).
+Labels and messages are translated (en, de) and can be changed as on any action: `->label()`, `->successNotificationTitle()` (shown after copying; after pasting, when set), `->failureNotificationTitle()` (nothing suitable found). A full list and a refused block say so in notices of their own, worded in the translations (`paste.full`, `paste.refused` and the keys after it), which an app overrides as any package's (`lang/vendor/filament-builder-extensions`).
 
 To offer the paste where Filament renders no actions — say, as an entry of your own block picker — register it on the list and run its click handler there, loading the script with it:
 

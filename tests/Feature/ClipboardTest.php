@@ -1,9 +1,13 @@
 <?php
 
+use Filament\Forms\Components\Builder;
+use Filament\Forms\Components\Builder\Block;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
+use Illuminate\Support\HtmlString;
+use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Mmoollllee\FilamentBuilderExtensions\Clipboard\CopyItemAction;
 use Mmoollllee\FilamentBuilderExtensions\Clipboard\PasteItemAction;
@@ -118,7 +122,7 @@ it('pastes a block last from below the builder', function () {
     expect(titlesOf($form->get("data.content.{$services}.data.blocks")))->toBe(['What we do', 'Copied text']);
 });
 
-it('refuses what the list cannot hold, and says so', function (mixed $pasted) {
+it('refuses what is no item the list could hold, and says there is nothing to paste', function (mixed $pasted) {
     $form = Livewire::test(PageBuilderForm::class);
     $services = keyOf($form->get('data.content'), 'Services');
     $call = pasteCall($form->html(), 'pasteBlock', "{$services}.data.blocks");
@@ -129,9 +133,31 @@ it('refuses what the list cannot hold, and says so', function (mixed $pasted) {
 
     Notification::assertNotified('Nothing to paste here');
 })->with([
-    'a block the builder does not offer' => [['type' => 'quote', 'data' => ['title' => 'Praise', 'quote' => 'Splendid!']]],
     'a block without a type' => [['data' => ['title' => 'Untyped']]],
+    'a block whose data is no list' => [['type' => 'text', 'data' => 'Plenty.']],
     'no item at all' => ['{"type":"text"}'],
+]);
+
+it('refuses a block the builder does not offer by its name, and says where it goes', function (?string $in, array $pasted, string $title, ?string $body) {
+    $form = Livewire::test(PageBuilderForm::class);
+    $path = ($in === null) ? 'data.content' : 'data.content.'.keyOf($form->get('data.content'), $in).'.data.blocks';
+    $before = $form->get($path);
+    $call = ($in === null)
+        ? pasteCall($form->html(), 'pasteSection', '')
+        : pasteCall($form->html(), 'pasteBlock', Str::after($path, 'data.content.'));
+
+    $form->call('mountAction', $call['name'], [...$call['arguments'], 'pasted' => $pasted], $call['context']);
+
+    expect($form->get($path))->toBe($before);
+
+    Notification::assertNotified(Notification::make()->warning()->title($title)->body($body));
+})->with([
+    'a text beside the sections, which their blocks take' => [null, ['type' => 'text', 'data' => ['title' => 'Copied text']], '“Text” cannot be pasted here', 'Paste it inside “Section” or “Aside”.'],
+    'a quote beside the sections, which the aside\'s blocks take' => [null, ['type' => 'quote', 'data' => ['title' => 'Praise']], '“Quote” cannot be pasted here', 'Paste it inside “Aside”.'],
+    'a quote among a section\'s blocks, which the aside\'s blocks take' => ['Services', ['type' => 'quote', 'data' => ['title' => 'Praise']], '“Quote” cannot be pasted here', 'Paste it inside “Aside”.'],
+    'a section among a section\'s blocks' => ['Services', ['type' => 'section', 'data' => ['title' => 'Nested']], '“Section” cannot be pasted here', 'Paste it outside “Section”.'],
+    'an aside among an aside\'s blocks' => ['Sidebar', ['type' => 'aside', 'data' => ['title' => 'Nested']], '“Aside” cannot be pasted here', 'Paste it outside “Aside”.'],
+    'a block no builder of the form has' => ['Services', ['type' => 'video', 'data' => ['title' => 'Clip']], 'This block cannot be pasted here', null],
 ]);
 
 it('loads the script from its button, whatever extra attributes the app gives it', function () {
@@ -152,8 +178,65 @@ it('refuses a block the builder holds as often as the block allows', function ()
 
     expect(titlesOf($form->get("data.content.{$intro}.data.blocks")))->toBe(['Welcome', 'Hero image']);
 
-    Notification::assertNotified('Nothing to paste here');
+    Notification::assertNotified(Notification::make()->warning()->title('“Image” cannot be pasted here')->body('No more of them are allowed here.'));
 });
+
+it('sends a refused block only to a builder that would take it now', function () {
+    $blocks = fn (): Builder => Builder::make('blocks')->blocks([
+        Block::make('text')->label('Text')->schema([TextInput::make('body')]),
+    ]);
+
+    SchemaForm::$state = ['content' => [
+        'open' => ['type' => 'section', 'data' => ['blocks' => []]],
+        'hidden' => ['type' => 'aside', 'data' => ['blocks' => []]],
+        'full' => ['type' => 'box', 'data' => ['blocks' => ['only' => ['type' => 'text', 'data' => ['body' => 'Only']]]]],
+    ]];
+    SchemaForm::$components = fn (): array => [
+        Builder::make('content')
+            ->blocks([
+                Block::make('section')->label('Section')->schema([$blocks()]),
+                // Its blocks are not shown, and the box's hold as many as they may.
+                Block::make('aside')->label('Aside')->schema([$blocks()->hidden()]),
+                Block::make('box')->label('Box')->schema([$blocks()->maxItems(1)]),
+            ])
+            ->belowContent([PasteItemAction::make('pasteSection')->link()]),
+    ];
+
+    $form = Livewire::test(SchemaForm::class);
+    $call = pasteCall($form->html(), 'pasteSection', '');
+
+    $form->call('mountAction', $call['name'], [...$call['arguments'], 'pasted' => ['type' => 'text', 'data' => ['body' => 'Copied']]], $call['context']);
+
+    Notification::assertNotified(Notification::make()->warning()->title('“Text” cannot be pasted here')->body('Paste it inside “Section”.'));
+});
+
+it('names a refused block by its label as text', function (string|HtmlString $label, string $title, string $shown) {
+    SchemaForm::$state = ['content' => ['open' => ['type' => 'section', 'data' => ['blocks' => []]]]];
+    SchemaForm::$components = fn (): array => [
+        Builder::make('content')
+            ->blocks([
+                Block::make('section')->label('Section')->schema([
+                    Builder::make('blocks')->blocks([
+                        Block::make('text')->label($label)->schema([TextInput::make('body')]),
+                    ]),
+                ]),
+            ])
+            ->belowContent([PasteItemAction::make('pasteSection')->link()]),
+    ];
+
+    $form = Livewire::test(SchemaForm::class);
+    $call = pasteCall($form->html(), 'pasteSection', '');
+
+    $form->call('mountAction', $call['name'], [...$call['arguments'], 'pasted' => ['type' => 'text', 'data' => ['body' => 'Copied']]], $call['context']);
+
+    Notification::assertNotified(Notification::make()->warning()->title($title)->body('Paste it inside “Section”.'));
+
+    // A notification renders its title as HTML: the label reads as the picker shows it.
+    expect(html_entity_decode(strip_tags((string) str($title)->sanitizeHtml()), ENT_QUOTES | ENT_HTML5, 'UTF-8'))->toBe($shown);
+})->with([
+    'text that looks like markup' => [' Q&A <beta> ', '“Q&amp;A &lt;beta&gt;” cannot be pasted here', '“Q&A <beta>” cannot be pasted here'],
+    'markup' => [new HtmlString('<em>Terms</em> &amp; conditions '), '“Terms &amp; conditions” cannot be pasted here', '“Terms & conditions” cannot be pasted here'],
+]);
 
 it('pastes the lists inside an item as a copy\'s: own keys, and blocks the builder has', function () {
     $form = Livewire::test(PageBuilderForm::class);
