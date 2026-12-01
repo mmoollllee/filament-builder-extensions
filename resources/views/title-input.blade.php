@@ -16,6 +16,11 @@
         inputWidth: {{ mb_strlen($placeholder) }},
         resize() {
             const input = this.$refs.input;
+
+            if (! input) {
+                return;
+            }
+
             this.inputWidth = (input.value || input.placeholder || '').length;
         },
         init() {
