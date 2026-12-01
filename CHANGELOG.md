@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2 — 2026-12-01
+
+- Transfer: on Filament 5.12.1 and later, a relationship's record dragged into another list saves its own relationships with it again — a relationship repeater in its item updates the record's rows instead of creating them anew beside the old ones. Filament now saves an item's relationships through the items it read with the form's state, built before the list took the record; a list that takes a record saves through its items' new build instead, none of their components let save more than the items Filament read were. So a new item beside the record does not save what its form left out (a section disabled until it is saved), nor does the record's item save a field shown only with a record, which its new list had shown without — not saved, as Filament keeps out any field the submission left out. Filament 5.12.0 and earlier save as before.
+- Transfer: a record leaves only a list that may delete it and that saves in this submission, as the drop already demanded. Crafted state no longer moves a record out of a list that is not deletable, disabled or hidden, changed along the way: that list keeps it, and its key in another list is a copy there, created as a new row, as Filament saves it.
+
 ## 0.3.1 — 2026-12-01
 
 - Title input: no `Cannot read properties of undefined (reading 'value')` any more when Filament 5.12 re-renders a title before its input is back — the width is measured once the input is there again.

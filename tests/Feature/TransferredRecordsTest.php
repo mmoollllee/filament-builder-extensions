@@ -9,6 +9,9 @@
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\TextInput;
+use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Utilities\Get;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
@@ -141,6 +144,102 @@ it('saves what a dragged position holds of its own with its row', function () {
             ['id' => $note->getKey(), 'position_id' => $camera->getKey(), 'body' => 'Battery checked'],
         ]);
 });
+
+/** Sections whose positions hold `$positionComponents` beside their title. */
+function positionsWith(array $positionComponents, ?Closure $configureList = null): Closure
+{
+    return fn (): array => [
+        Repeater::make('sections')
+            ->relationship()
+            ->orderColumn('sort')
+            ->schema([
+                Hidden::make('title'),
+                Repeater::make('positions')
+                    ->relationship()
+                    ->orderColumn('sort')
+                    ->transferGroup('positions')
+                    ->when($configureList, $configureList)
+                    ->schema([Hidden::make('title'), ...$positionComponents]),
+            ]),
+    ];
+}
+
+it('lets no record leave a list that is disabled, though crafted state says so', function () {
+    DocumentRecordForm::$components = positionsWith(
+        [TextInput::make('quantity')->numeric()],
+        fn (Repeater $list) => $list->disabled(fn (Get $get): bool => $get('title') === 'Hardware'),
+    );
+
+    $document = Document::sample();
+    $sections = sectionKeys($document);
+    $camera = positionOf($document, 'Camera rental');
+    $key = "record-{$camera->getKey()}";
+
+    $form = Livewire::test(DocumentRecordForm::class, ['record' => $document]);
+
+    // The drop refuses this source: the state is crafted instead.
+    $hardware = $form->get("data.sections.{$sections['Hardware']}.positions");
+    $options = [...$form->get("data.sections.{$sections['Options']}.positions"), $key => [...$hardware[$key], 'quantity' => 99]];
+    unset($hardware[$key]);
+
+    $form->set("data.sections.{$sections['Hardware']}.positions", $hardware)
+        ->set("data.sections.{$sections['Options']}.positions", $options)
+        ->call('save')
+        ->assertHasNoErrors();
+
+    expect($camera->fresh()->section_id)->toBe(sectionId($document, 'Hardware'))
+        ->and((float) $camera->fresh()->quantity)->toBe(2.0);
+});
+
+it('saves no field of a dragged position that its new list hid when the form was submitted', function () {
+    DocumentRecordForm::$components = positionsWith([
+        TextInput::make('label')
+            ->dehydrated(false)
+            // Its own record, not the section's the item falls back to without one.
+            ->visible(fn (?Model $record): bool => ($record instanceof Position) && $record->exists)
+            ->saveRelationshipsUsing(fn (Model $record, ?string $state) => filled($state) ? $record->notes()->create(['body' => $state]) : null),
+    ]);
+
+    $document = Document::sample();
+    $sections = sectionKeys($document);
+    $camera = positionOf($document, 'Camera rental');
+
+    $form = Livewire::test(DocumentRecordForm::class, ['record' => $document]);
+
+    dragPosition($form, $camera, $sections['Hardware'], $sections['Options']);
+
+    $form->set("data.sections.{$sections['Options']}.positions.record-{$camera->getKey()}.label", 'injected')
+        ->call('save')
+        ->assertHasNoErrors();
+
+    expect($camera->fresh()->section_id)->toBe(sectionId($document, 'Options'))
+        ->and(Note::query()->count())->toBe(0);
+})->skip(fn (): bool => ! property_exists(Repeater::class, 'cachedChildSchemasForRelationshipSaving'), 'Filament saves on the record before 5.12.1');
+
+it('saves no relationship of a new position beside a dragged one that its form left out', function () {
+    DocumentRecordForm::$components = positionsWith([
+        Section::make('More')
+            ->disabled(fn (?Model $record): bool => ! (($record instanceof Position) && $record->exists))
+            ->schema([
+                Repeater::make('notes')
+                    ->relationship()
+                    ->simple(TextInput::make('body')),
+            ]),
+    ]);
+
+    $document = Document::sample();
+    $sections = sectionKeys($document);
+    $camera = positionOf($document, 'Camera rental');
+
+    $form = Livewire::test(DocumentRecordForm::class, ['record' => $document])
+        ->set("data.sections.{$sections['Options']}.positions.added", ['title' => 'Added', 'notes' => ['n1' => ['body' => 'injected']]]);
+
+    dragPosition($form, $camera, $sections['Hardware'], $sections['Options']);
+
+    $form->call('save')->assertHasNoErrors();
+
+    expect(positionOf($document, 'Added')->notes()->count())->toBe(0);
+})->skip(fn (): bool => ! property_exists(Repeater::class, 'cachedChildSchemasForRelationshipSaving'), 'Filament saves on the record before 5.12.1');
 
 it('saves the positions of a cloned section as new rows, the originals where they were', function () {
     $document = Document::sample();
